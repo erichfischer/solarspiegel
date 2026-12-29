@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="de" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Energy Analytics — Protected Access</title>
+  <style id="lock-styles">
+    :root {
+      --bg: #0b1120;
+      --card: #152038;
+      --border: #293858;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --err: #f87171;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at 50% 0%, #172554 0%, #0b1120 65%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .lock-screen {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .lock-card {
+      width: 100%;
+      max-width: 410px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 28px 26px;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+    }
+    .lock-icon {
+      width: 48px; height: 48px; border-radius: 13px;
+      background: linear-gradient(135deg, #f59e0b, #0ea5e9);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 22px; margin-bottom: 16px;
+      box-shadow: 0 4px 14px rgba(14, 165, 233, 0.3);
+    }
+    .lock-card h1 { font-size: 1.22rem; font-weight: 700; margin-bottom: 6px; }
+    .lock-card p { font-size: 0.84rem; color: var(--muted); line-height: 1.45; margin-bottom: 20px; }
+    .pw-wrap { position: relative; margin-bottom: 14px; }
+    .pw-inp {
+      width: 100%; padding: 11px 42px 11px 13px;
+      border-radius: 10px; border: 1px solid var(--border);
+      background: #0f172a; color: var(--text); font-size: 0.94rem;
+      outline: none; transition: border-color 0.15s;
+    }
+    .pw-inp:focus { border-color: var(--accent); }
+    .pw-toggle {
+      position: absolute; right: 10px; top: 50%; transform: translateY(-50%);
+      background: none; border: none; color: var(--muted); cursor: pointer; font-size: 0.85rem;
+    }
+    .rem-row {
+      display: flex; align-items: center; gap: 8px;
+      font-size: 0.81rem; color: var(--muted); margin-bottom: 18px; cursor: pointer;
+    }
+    .unlock-btn {
+      width: 100%; padding: 11px 16px; border-radius: 10px; border: none;
+      background: linear-gradient(135deg, #0284c7, #2563eb);
+      color: #fff; font-weight: 700; font-size: 0.92rem; cursor: pointer;
+      transition: opacity 0.15s;
+    }
+    .unlock-btn:hover { opacity: 0.93; }
+    .unlock-btn:disabled { opacity: 0.55; cursor: wait; }
+    .err-msg {
+      margin-top: 12px; font-size: 0.81rem; color: var(--err);
+      min-height: 18px; font-weight: 600;
+    }
+    .sec-foot {
+      margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--border);
+      font-size: 0.73rem; color: var(--muted); text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <div id="vault-root">
+    <div class="lock-screen">
+      <form class="lock-card" id="unlock-form">
+        <div class="lock-icon">🔒</div>
+        <h1>Geschütztes Energie-Dashboard</h1>
+        <p>Alle Messreihen und Dokumente sind Ende-zu-Ende mit <strong>AES-256-GCM</strong> verschlüsselt. Bitte Passwort eingeben, um die Daten lokal im Browser zu entschlüsseln.</p>
+        <div class="pw-wrap">
+          <input type="password" id="pw-input" class="pw-inp" placeholder="Passwort / Passphrase" autocomplete="current-password" autofocus required>
+          <button type="button" class="pw-toggle" id="pw-toggle" title="Anzeigen / Verbergen">👁</button>
+        </div>
+        <label class="rem-row">
+          <input type="checkbox" id="rem-chk" checked>
+          <span>Auf diesem Gerät entsperrt lassen (speichert nur abgeleiteten Schlüssel)</span>
+        </label>
+        <button type="submit" class="unlock-btn" id="unlock-btn">Entsperren</button>
+        <div class="err-msg" id="err-msg"></div>
+        <div class="sec-foot">PBKDF2-SHA256 (600'000 Iterationen) · AES-256-GCM WebCrypto</div>
+      </form>
+    </div>
+  </div>
+
+  <script src="vendor/echarts.min.js"></script>
+  <script>
+  (function () {
+    const STORAGE_KEY = "sbkw_vault_dk_v1";
+    let activeCryptoKey = null;
+
+    function b64ToBytes(b64) {
+      const bin = atob(b64);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      return arr;
+    }
+
+    function bytesToB64(bytes) {
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    }
+
+    async function deriveKeyFromPassword(password, saltBytes, iterations) {
+      const enc = new TextEncoder();
+      const baseKey = await crypto.subtle.importKey(
+        "raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]
+      );
+      const rawBits = await crypto.subtle.deriveBits(
+        { name: "PBKDF2", salt: saltBytes, iterations, hash: "SHA-256" },
+        baseKey,
+        256
+      );
+      return new Uint8Array(rawBits);
+    }
+
+    async function importAesKey(rawBytes) {
+      return crypto.subtle.importKey("raw", rawBytes, { name: "AES-GCM" }, false, ["decrypt"]);
+    }
+
+    async function decryptGzipJson(url, cryptoKey) {
+      const resp = await fetch(url + "?v=" + (window.__VAULT_BUILD_ID || "1"));
+      if (!resp.ok) throw new Error("Fetch failed: " + resp.status);
+      const buf = new Uint8Array(await resp.arrayBuffer());
+      const iv = buf.slice(0, 12);
+      const ct = buf.slice(12);
+      const compressedBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, cryptoKey, ct);
+      const ds = new DecompressionStream("gzip");
+      const decompressedStream = new Blob([compressedBuf]).stream().pipeThrough(ds);
+      const text = await new Response(decompressedStream).text();
+      return JSON.parse(text);
+    }
+
+    async function mountDashboard(cryptoKey) {
+      const payload = await decryptGzipJson("vault/main.bin", cryptoKey);
+      activeCryptoKey = cryptoKey;
+
+      window.__SBKW_ENCRYPTED_MODE = true;
+      window.__SBKW_DECRYPT_JSON = (path) => decryptGzipJson(path, activeCryptoKey);
+      window.__SBKW_LOCK_VAULT = () => {
+        localStorage.removeItem(STORAGE_KEY);
+        window.location.reload();
+      };
+
+      window.SOLAR_BKW_SUMMARY = payload.summary;
+      window.SOLAR_BKW_INTRADAY_15M = payload.intraday;
+
+      const styleEl = document.createElement("style");
+      styleEl.textContent = payload.css;
+      document.head.appendChild(styleEl);
+      const lockStyle = document.getElementById("lock-styles");
+      if (lockStyle) lockStyle.remove();
+
+      document.getElementById("vault-root").innerHTML = payload.app_html;
+
+      const scriptEl = document.createElement("script");
+      scriptEl.textContent = payload.js_bundle;
+      document.body.appendChild(scriptEl);
+    }
+
+    document.addEventListener("DOMContentLoaded", async () => {
+      const pwInp = document.getElementById("pw-input");
+      const pwTog = document.getElementById("pw-toggle");
+      const btn = document.getElementById("unlock-btn");
+      const errEl = document.getElementById("err-msg");
+      const remChk = document.getElementById("rem-chk");
+
+      pwTog.onclick = () => {
+        pwInp.type = pwInp.type === "password" ? "text" : "password";
+      };
+
+      let meta = null;
+      try {
+        const r = await fetch("vault/meta.json?t=" + Date.now());
+        meta = await r.json();
+        window.__VAULT_BUILD_ID = meta.build_id || "1";
+      } catch (e) {
+        errEl.textContent = "Vault-Metadaten konnten nicht geladen werden.";
+        return;
+      }
+
+      // Auto-unlock if derived key saved on this device
+      const savedKeyB64 = localStorage.getItem(STORAGE_KEY);
+      if (savedKeyB64) {
+        try {
+          btn.disabled = true;
+          btn.textContent = "Entschlüssele …";
+          const k = await importAesKey(b64ToBytes(savedKeyB64));
+          await mountDashboard(k);
+          return;
+        } catch (_) {
+          localStorage.removeItem(STORAGE_KEY);
+          btn.disabled = false;
+          btn.textContent = "Entsperren";
+        }
+      }
+
+      document.getElementById("unlock-form").onsubmit = async (ev) => {
+        ev.preventDefault();
+        errEl.textContent = "";
+        btn.disabled = true;
+        btn.textContent = "Prüfe Schlüssel & entschlüssele …";
+        try {
+          const rawKey = await deriveKeyFromPassword(
+            pwInp.value,
+            b64ToBytes(meta.salt_b64),
+            meta.iterations
+          );
+          const k = await importAesKey(rawKey);
+          await mountDashboard(k);
+          if (remChk.checked) {
+            localStorage.setItem(STORAGE_KEY, bytesToB64(rawKey));
+          } else {
+            localStorage.removeItem(STORAGE_KEY);
+          }
+        } catch (_) {
+          errEl.textContent = "Falsches Passwort — Entschlüsselung fehlgeschlagen.";
+          btn.disabled = false;
+          btn.textContent = "Entsperren";
+          pwInp.select();
+        }
+      };
+    });
+  })();
+  </script>
+</body>
+</html>
